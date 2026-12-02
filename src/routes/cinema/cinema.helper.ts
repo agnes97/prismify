@@ -331,6 +331,72 @@ async function collectionParts(
   )
 }
 
+/**
+ * TMDB's keywords of the shared universes whose films and series carry on each
+ * other's stories, though TMDB keeps no collection across them, as VisionQuest
+ * after WandaVision: the MCU, the DCU and the MonsterVerse. Star Wars and Star
+ * Trek aren't here, as TMDB tags hardly any of theirs, or mostly fan films.
+ */
+const UNIVERSES = [180547, 312528, 380322]
+
+interface Discovered {
+  id: number
+  title?: string
+  name?: string
+  release_date?: string
+  first_air_date?: string
+  poster_path?: string | null
+  genre_ids: number[]
+}
+
+interface UniverseTitle {
+  id: string
+  title: string
+  year: number | null
+  posterUrl: string | null
+  released: string | null
+}
+
+/**
+ * Every film and series TMDB tags with a universe's keyword, but documentaries,
+ * talk shows, reality and news, and extras TMDB gives no genre, like podcasts.
+ */
+async function universeTitles(
+  token: string,
+  keyword: number,
+): Promise<UniverseTitle[]> {
+  const titles: UniverseTitle[] = []
+  for (const [kind, without] of [
+    ['movie', '99'],
+    ['tv', '99,10763,10764,10767'],
+  ] as const) {
+    for (let page = 1, pages = 1; page <= Math.min(pages, 10); page++) {
+      const { results, total_pages } = await tmdb<{
+        results: Discovered[]
+        total_pages: number
+      }>(token, `/discover/${kind}`, {
+        with_keywords: String(keyword),
+        without_genres: without,
+        include_adult: 'false',
+        page: String(page),
+      })
+      pages = total_pages
+      for (const found of results) {
+        if (!found.genre_ids.length) continue
+        const released = found.release_date || found.first_air_date || null
+        titles.push({
+          id: `${kind}:${found.id}`,
+          title: found.title ?? found.name ?? '',
+          year: yearOf(released),
+          posterUrl: image('w500', found.poster_path),
+          released,
+        })
+      }
+    }
+  }
+  return titles
+}
+
 /** Where the film comes in its franchise by release, from 1. */
 async function collectionOrder(
   token: string,
@@ -653,9 +719,16 @@ export function lastSeasonWatched(
 // series TMDB won't add seasons to, once their air dates are known
 const FINISHED = ['Ended', 'Canceled']
 
+const DAY = 24 * 60 * 60 * 1000
+// a title of a universe is new for half a year after it's out, and recommended
+// once it has a day within the year ahead
+const NEW_FOR = 183 * DAY
+const COMING_WITHIN = 365 * DAY
+
 /**
  * Looks on TMDB for the next season of every watched series, out already or
- * only announced, and the next film of every franchise watched so far, for
+ * only announced, the next film of every franchise watched so far, and the new
+ * films and series of the shared universes watched, for
  * these people or for everyone with shelves, and keeps what it finds as their
  * recommendations. Dropped series and franchises are passed over.
  */
@@ -751,6 +824,12 @@ export async function scanRecommendations(
     ),
   )
 
+  const universes = await settled(UNIVERSES, 3, (keyword) =>
+    universeTitles(token, keyword),
+  )
+  const newSince = new Date(now.getTime() - NEW_FOR)
+  const comingBy = new Date(now.getTime() + COMING_WITHIN)
+
   const people = profileIds ?? [...new Set(entries.map((e) => e.viewerId))]
   const found: Prisma.CinemaRecommendationCreateManyInput[] = []
   const anime: {
@@ -836,6 +915,49 @@ export async function scanRecommendations(
         posterUrl: image('w500', next.poster_path),
         released: next.release_date ? new Date(next.release_date) : null,
       })
+    }
+
+    // the films and series of a universe out lately or coming within the year, once one of it
+    // is watched or being watched, alongside the next seasons and films; those found above once
+    const suggested = new Set(
+      found
+        .filter((item) => item.profileId === profileId)
+        .map((item) => item.titleId),
+    )
+    for (const titles of universes) {
+      const ids = new Set(titles.map((title) => title.id))
+      const latest = mine
+        .filter(
+          (entry) =>
+            ids.has(entry.titleId) &&
+            !entry.droppedAt &&
+            entry.state !== CinemaState.UPCOMING,
+        )
+        .sort((a, b) => (b.Title.year ?? 0) - (a.Title.year ?? 0))[0]
+      if (!latest) continue
+      for (const title of titles) {
+        const released = title.released && new Date(title.released)
+        if (
+          !released ||
+          released < newSince ||
+          released > comingBy ||
+          shelved.has(title.id) ||
+          suggested.has(title.id)
+        ) {
+          continue
+        }
+        suggested.add(title.id)
+        found.push({
+          profileId,
+          kind: CinemaRecommendationKind.NEW_IN_UNIVERSE,
+          entryId: latest.id,
+          titleId: title.id,
+          title: title.title,
+          year: title.year,
+          posterUrl: title.posterUrl,
+          released,
+        })
+      }
     }
   }
 

@@ -227,6 +227,7 @@ enum CinemaState {
 enum CinemaRecommendationKind {
   NEXT_SEASON
   NEXT_IN_FRANCHISE
+  NEW_IN_UNIVERSE // a film or series of a shared universe, new or soon out, which TMDB keeps no collection across
 }
 
 model CinemaTitle {
@@ -324,13 +325,13 @@ model CinemaRecommendation {
   profileId String
   kind      CinemaRecommendationKind
   Entry     CinemaEntry              @relation(fields: [entryId], references: [id], onDelete: Cascade)
-  entryId   String // the series, or the film of the franchise it comes after
-  titleId   String // the series again, or the film, which isn't a CinemaTitle until added
+  entryId   String // the series, the film of the franchise it comes after, or the latest of the universe watched
+  titleId   String // the series again, or the film or series, which isn't a CinemaTitle until added
   title     String
   year      Int?
   posterUrl String?
   season    Int? // the season to watch next
-  released  DateTime?                @db.Date // the day the film comes out, as far as TMDB has one; a season’s comes from its title
+  released  DateTime?                @db.Date // the day the film or new series comes out, as far as TMDB has one; a season’s comes from its title
   airs      String? // when a season TMDB doesn't list yet starts, as AniList has it: an ISO day, month or year
   foundAt   DateTime                 @default(now())
 

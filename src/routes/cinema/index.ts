@@ -834,6 +834,47 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
   )
 
   fastify.withTypeProvider<ZodTypeProvider>().get(
+    '/titles/:id',
+    {
+      schema: {
+        params: z.object({ id: z.string() }),
+      },
+    },
+    async function (request, reply) {
+      // a title to open before it's on any shelf, as a recommended film or series
+      const { id } = request.params
+      if (!parseTitleId(id)) {
+        return reply.status(400).send({ message: 'Not a title id' })
+      }
+      const stored = await fastify.prisma.cinemaTitle.findUnique({
+        select: titleSelect,
+        where: { id },
+      })
+      if (stored) return toTitle(stored)
+      if (!tmdbToken) return reply.status(503).send(noTmdb)
+
+      let title
+      try {
+        title = await fetchTitle(tmdbToken, id)
+      } catch (error) {
+        if (error instanceof TmdbError) {
+          return reply.status(error.status).send({ message: error.message })
+        }
+        throw error
+      }
+      // kept, so adding it next needn't ask TMDB again
+      return toTitle(
+        await fastify.prisma.cinemaTitle.upsert({
+          select: titleSelect,
+          where: { id },
+          create: title,
+          update: {},
+        }),
+      )
+    },
+  )
+
+  fastify.withTypeProvider<ZodTypeProvider>().get(
     '/titles/:id/refresh',
     {
       schema: {

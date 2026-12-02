@@ -118,6 +118,7 @@ model Profile {
   CinemaLinksGot   CinemaLink[]           @relation("CinemaLinksTo")
   CinemaPreference CinemaPreference?
   CinemaRecommends CinemaRecommendation[]
+  CinemaDropped    CinemaDroppedTitle[]
 
   XmasTree XmasTree?
 
@@ -336,6 +337,18 @@ model CinemaRecommendation {
   foundAt   DateTime                 @default(now())
 
   @@unique([profileId, kind, titleId])
+}
+
+// a title of a universe someone won't have recommended again, though it isn't on their shelves
+model CinemaDroppedTitle {
+  Profile   Profile    @relation(fields: [profileId], references: [id])
+  profileId String
+  titleId   String // TMDB id with its kind, as a CinemaTitle's
+  kind      CinemaKind
+  title     String
+  droppedAt DateTime   @default(now())
+
+  @@id([profileId, titleId])
 }
 
 // Xmas Tree

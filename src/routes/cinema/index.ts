@@ -29,6 +29,7 @@ import {
   toTitle,
 } from './cinema.helper.js'
 import {
+  droppedTitleSchema,
   entryEditSchema,
   entrySchema,
   linkSchema,
@@ -880,14 +881,20 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
 
   /**
    * My recommendations still to act on, and when they were last looked for:
-   * a next season while the series stays on Watched, a film while it isn't on
-   * my shelves, neither once dropped.
+   * a next season while the series stays on Watched, a film or new series
+   * while it isn't on my shelves, none once dropped; with the titles of
+   * universes I dropped without having them on my shelves.
    */
   async function recommendationsOf(profileId: string) {
-    const [preference, found] = await Promise.all([
+    const [preference, dropped, found] = await Promise.all([
       fastify.prisma.cinemaPreference.findUnique({
         select: { checkedAt: true },
         where: { profileId },
+      }),
+      fastify.prisma.cinemaDroppedTitle.findMany({
+        select: { titleId: true, kind: true, title: true, droppedAt: true },
+        where: { profileId },
+        orderBy: { title: 'asc' },
       }),
       fastify.prisma.cinemaRecommendation.findMany({
         select: {
@@ -925,13 +932,16 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
       ).map((entry) => entry.titleId),
     )
 
+    const droppedIds = new Set(dropped.map((title) => title.titleId))
+
     return {
       checkedAt: preference?.checkedAt ?? null,
+      dropped,
       recommendations: found
         .filter(({ kind, titleId, Entry }) =>
           kind === CinemaRecommendationKind.NEXT_SEASON
             ? Entry.state === CinemaState.WATCHED
-            : !shelved.has(titleId),
+            : !shelved.has(titleId) && !droppedIds.has(titleId),
         )
         // the day the next season first airs or the film comes out, as far as TMDB has one,
         // else the day, month or year AniList has for a season TMDB doesn't list yet
@@ -969,6 +979,60 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
 
     return recommendationsOf(request.user.id)
   })
+
+  // a title of a universe recommended, which isn't on my shelves to drop: kept
+  // apart, so that the sweep can go on finding it without showing it
+  fastify
+    .withTypeProvider<ZodTypeProvider>()
+    .put(
+      '/recommendations/dropped/:titleId',
+      { schema: { params: droppedTitleSchema } },
+      async function (request, reply) {
+        const profileId = request.user.id
+        const { titleId } = request.params
+        const found = await fastify.prisma.cinemaRecommendation.findFirst({
+          select: { title: true },
+          where: {
+            profileId,
+            titleId,
+            kind: CinemaRecommendationKind.NEW_IN_UNIVERSE,
+          },
+        })
+        if (!found) {
+          return reply
+            .status(404)
+            .send({ message: 'It isn’t recommended to you' })
+        }
+
+        const kind = titleId.startsWith('tv:')
+          ? CinemaKind.TV
+          : CinemaKind.MOVIE
+        await fastify.prisma.cinemaDroppedTitle.upsert({
+          where: { profileId_titleId: { profileId, titleId } },
+          create: { profileId, titleId, kind, title: found.title },
+          update: {},
+        })
+
+        return recommendationsOf(profileId)
+      },
+    )
+
+  fastify
+    .withTypeProvider<ZodTypeProvider>()
+    .delete(
+      '/recommendations/dropped/:titleId',
+      { schema: { params: droppedTitleSchema } },
+      async function (request, _reply) {
+        await fastify.prisma.cinemaDroppedTitle.deleteMany({
+          where: {
+            profileId: request.user.id,
+            titleId: request.params.titleId,
+          },
+        })
+
+        return recommendationsOf(request.user.id)
+      },
+    )
 
   fastify.get('/links', async function (request, _reply) {
     const links = await fastify.prisma.cinemaLink.findMany({

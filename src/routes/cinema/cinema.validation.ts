@@ -94,6 +94,11 @@ export const linkSchema = z.object({
   email: z.string().email(),
 })
 
+// a title of a universe recommended, not to be recommended again
+export const droppedTitleSchema = z.object({
+  titleId,
+})
+
 export const VIEWS = ['everyone', 'me', 'both', 'together'] as const
 
 export const preferenceSchema = z.object({

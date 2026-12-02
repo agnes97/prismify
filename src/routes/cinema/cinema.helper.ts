@@ -751,7 +751,6 @@ export async function scanRecommendations(
     ),
   )
 
-  const today = now.toISOString().slice(0, 10)
   const people = profileIds ?? [...new Set(entries.map((e) => e.viewerId))]
   const found: Prisma.CinemaRecommendationCreateManyInput[] = []
   const anime: {
@@ -808,7 +807,8 @@ export async function scanRecommendations(
       }
     }
 
-    // the film after the latest of each franchise, once that one is watched and the next is out
+    // the film after the latest of each franchise, once that one is watched: out already, or
+    // still to come, as TMDB lists a film once it is announced, before it has a day
     for (const [collectionId, parts] of franchises) {
       const films = mine.filter(
         ({ Title }) =>
@@ -822,8 +822,6 @@ export async function scanRecommendations(
         !latest ||
         !next ||
         latest.state !== CinemaState.WATCHED ||
-        !next.release_date ||
-        next.release_date > today ||
         shelved.has(`movie:${next.id}`)
       ) {
         continue
@@ -836,7 +834,7 @@ export async function scanRecommendations(
         title: next.title,
         year: yearOf(next.release_date),
         posterUrl: image('w500', next.poster_path),
-        released: new Date(next.release_date),
+        released: next.release_date ? new Date(next.release_date) : null,
       })
     }
   }

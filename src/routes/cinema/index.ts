@@ -933,7 +933,7 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
             ? Entry.state === CinemaState.WATCHED
             : !shelved.has(titleId),
         )
-        // the day the next season first airs or the film came out, as far as TMDB has one,
+        // the day the next season first airs or the film comes out, as far as TMDB has one,
         // else the day, month or year AniList has for a season TMDB doesn't list yet
         .map(({ Entry, released, airs, ...item }) => ({
           ...item,

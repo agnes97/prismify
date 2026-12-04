@@ -23,6 +23,7 @@ export const titleSelect = {
   title: true,
   year: true,
   genres: true,
+  moreGenres: true,
   originalLanguage: true,
   posterUrl: true,
   backdropUrl: true,
@@ -278,6 +279,8 @@ interface Video {
 interface Details {
   title?: string
   name?: string
+  original_title?: string
+  original_name?: string
   release_date?: string
   first_air_date?: string
   genres: { id: number; name: string }[]
@@ -556,6 +559,78 @@ async function aniListNextSeason(
   }
 }
 
+const ANILIST_GENRES = `query ($search: String, $formats: [MediaFormat]) {
+  Page(perPage: 10) {
+    media(search: $search, type: ANIME, format_in: $formats) {
+      genres
+      startDate { year month day }
+    }
+  }
+}`
+
+// how far AniList's first day may be from TMDB's for the two to be one anime
+const ANILIST_MATCH_DAYS = 2
+
+/**
+ * An anime's genres on AniList, which has Romance, Fantasy and Slice of Life
+ * where TMDB has only Comedy, Drama or Sci-Fi & Fantasy. Found by each of its
+ * names in turn, the one that first aired or came out within a couple of days
+ * of TMDB's day, else the only one of TMDB's year, as TMDB may date a film
+ * from a festival; empty when none does or AniList can't be reached.
+ */
+async function aniListGenres(
+  names: string[],
+  kind: CinemaKind,
+  firstDay: string | undefined,
+): Promise<string[]> {
+  if (!firstDay) return []
+  const first = Date.parse(`${firstDay}T00:00:00Z`)
+  if (Number.isNaN(first)) return []
+  const formats = kind === CinemaKind.MOVIE ? ['MOVIE'] : ANILIST_SEASONS
+  for (const name of new Set(names.filter((name) => name))) {
+    try {
+      const found = await aniList<{
+        Page: { media: { genres: string[]; startDate: AniListDate }[] }
+      }>(ANILIST_GENRES, { search: name, formats })
+      const media = found?.Page.media ?? []
+      const match = media.find(({ startDate }) => {
+        const day = aniListDay(startDate)
+        return (
+          day?.length === 10 &&
+          Math.abs(Date.parse(`${day}T00:00:00Z`) - first) <=
+            ANILIST_MATCH_DAYS * 86_400_000
+        )
+      })
+      if (match) return match.genres
+      // a film TMDB dates from a festival premiere: the only one of its year
+      const ofYear = media.filter(
+        ({ startDate }) => startDate.year === Number(firstDay.slice(0, 4)),
+      )
+      if (ofYear.length === 1 && ofYear[0]) return ofYear[0].genres
+    } catch {
+      // try the next name
+    }
+  }
+  return []
+}
+
+/** A show's genres on TVmaze, empty when it has none or TVmaze can't be reached. */
+async function tvmazeGenres(tvmazeId: number | null): Promise<string[]> {
+  if (tvmazeId === null) return []
+  try {
+    const response = await fetch(`${TVMAZE_URL}/shows/${tvmazeId}`, {
+      signal: AbortSignal.timeout(3000),
+    })
+    if (!response.ok) return []
+    const { genres } = (await response.json()) as { genres?: unknown }
+    return Array.isArray(genres)
+      ? genres.filter((genre): genre is string => typeof genre === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
 /** When each season airs from season 1, up to the first TMDB has no day for yet. */
 function airDates(seasons: { air_date?: string | null }[]): Date[] {
   const days: Date[] = []
@@ -568,7 +643,7 @@ function airDates(seasons: { air_date?: string | null }[]): Date[] {
 
 /**
  * Everything stored about a title, read fresh from TMDB, with its franchise
- * order and TVmaze id. `known` skips the TVmaze lookup when the id is already
+ * order, TVmaze id and the genres AniList or TVmaze give it. `known` skips the TVmaze lookup when the id is already
  * stored.
  */
 export async function fetchTitle(
@@ -592,20 +667,40 @@ export async function fetchTitle(
     .filter((season) => season.season_number > 0)
     .sort((a, b) => a.season_number - b.season_number)
 
-  const [order, tvmazeId] = await Promise.all([
+  const genres = details.genres.map((genre) => genre.name)
+  const anime =
+    genres.includes('Animation') && details.original_language === 'ja'
+  const name = details.title ?? details.name ?? ''
+
+  const [order, tvmazeId, aniListed] = await Promise.all([
     collection ? collectionOrder(token, collection.id, tmdbId) : null,
     kind === CinemaKind.TV
       ? known?.tvmazeId ??
         tvmazeIdFor(imdbId, details.external_ids?.tvdb_id ?? null)
       : null,
+    anime
+      ? aniListGenres(
+          [
+            name,
+            details.original_title ?? details.original_name ?? '',
+            // A Silent Voice: The Movie is only A Silent Voice there
+            name.split(':')[0]?.trim() ?? '',
+          ],
+          kind,
+          details.release_date ?? details.first_air_date,
+        )
+      : [],
   ])
+  // TVmaze's for a series, and for an anime AniList didn't find
+  const moreGenres = aniListed.length ? aniListed : await tvmazeGenres(tvmazeId)
 
   return {
     id,
     kind,
-    title: details.title ?? details.name ?? '',
+    title: name,
     year: yearOf(details.release_date ?? details.first_air_date),
-    genres: details.genres.map((genre) => genre.name),
+    genres,
+    moreGenres,
     originalLanguage: details.original_language ?? null,
     posterUrl: image('w500', details.poster_path),
     backdropUrl: image('w1280', details.backdrop_path),

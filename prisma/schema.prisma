@@ -237,6 +237,7 @@ model CinemaTitle {
   title            String
   year             Int?
   genres           String[]      @default([]) // TMDB's genre names, in TMDB's order
+  moreGenres       String[]      @default([]) // AniList's genres for anime, else TVmaze's for series: Romance, Fantasy and others TMDB's TV genres lack
   originalLanguage String?
   posterUrl        String?
   backdropUrl      String?

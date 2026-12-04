@@ -12,6 +12,7 @@
     "dev": "tsc && concurrently -k -p \"[{name}]\" -n \"TypeScript,App\" -c \"yellow.bold,cyan.bold\" \"tsc -w\" \"fastify start --ignore-watch=.ts$ -w -l info -P dist/src/app.js\"",
     "library:mirror-covers": "tsc && dotenv -- node dist/scripts/mirror-covers.js",
     "library:recolor-covers": "tsc && dotenv -- node dist/scripts/recolor-covers.js",
+    "cinema:more-genres": "tsc && dotenv -- node dist/scripts/cinema-more-genres.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",

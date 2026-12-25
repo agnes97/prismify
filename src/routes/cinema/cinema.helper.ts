@@ -56,6 +56,7 @@ export const toTitle = ({
 const watchSelect = {
   id: true,
   season: true,
+  toEpisode: true,
   watchedYear: true,
   watchedDate: true,
 } satisfies Prisma.CinemaWatchSelect
@@ -65,6 +66,7 @@ export const entrySelect = {
   state: true,
   season: true,
   episode: true,
+  episodeAt: true,
   togetherId: true,
   mainGenre: true,
   belovedAt: true,
@@ -97,16 +99,20 @@ export function toEntry({
   Viewer,
   AddedBy,
   Watches,
+  episodeAt,
   ...entry
 }: EntryRecord) {
-  const watches = Watches.map(({ id, season, ...when }) => ({
+  const watches = Watches.map(({ id, season, toEpisode, ...when }) => ({
     id,
     season,
+    // only for the part of a season watched before a year ended
+    ...(toEpisode !== null && { toEpisode }),
     watched: watchedOn(when),
   })).sort((a, b) => watchRank(a.watched).localeCompare(watchRank(b.watched)))
 
   return {
     ...entry,
+    episodeAt: episodeAt ? isoDay(episodeAt) : null,
     // the latest watch
     watched: watches.at(-1)?.watched ?? null,
     watches,
@@ -169,6 +175,56 @@ export const endsSeason = (
   { season, episode }: { season: number; episode: number },
   episodeCounts: number[],
 ) => episode > 0 && episode === episodeCounts[season - 1]
+
+/** The watches of whole seasons and films, leaving out the parts of a season watched before a year ended. */
+export const wholeWatches = <T extends { toEpisode: number | null }>(
+  watches: T[],
+): T[] => watches.filter((watch) => watch.toEpisode === null)
+
+/**
+ * The part of the season being watched that was watched before this year,
+ * kept as a watch of its own so that year's shelf holds it: up to the last
+ * episode marked, in the year it was marked. Null unless the series is on
+ * Watching partway through a season, its last episode was marked in an
+ * earlier year, and that part isn't kept already.
+ */
+export function yearPart(
+  entry: {
+    state: CinemaState
+    season: number | null
+    episode: number | null
+    episodeAt: Date | null
+    Watches: { season: number | null; toEpisode: number | null }[]
+  },
+  episodeCounts: number[],
+  today: { watchedYear: number },
+): {
+  season: number
+  toEpisode: number
+  watchedYear: number
+  watchedDate: Date
+} | null {
+  const { state, season, episode, episodeAt } = entry
+  if (
+    state !== CinemaState.WATCHING ||
+    season === null ||
+    !episode ||
+    !episodeAt ||
+    episodeAt.getUTCFullYear() >= today.watchedYear ||
+    endsSeason({ season, episode }, episodeCounts) ||
+    entry.Watches.some(
+      (watch) => watch.season === season && watch.toEpisode === episode,
+    )
+  ) {
+    return null
+  }
+  return {
+    season,
+    toEpisode: episode,
+    watchedYear: episodeAt.getUTCFullYear(),
+    watchedDate: episodeAt,
+  }
+}
 
 /** The ids of everyone whose shelves are linked with the person's, both ways, once accepted. */
 export async function linkedIds(
@@ -858,8 +914,10 @@ export async function scanRecommendations(
           released: true,
         },
       },
+      // a part of a season isn't the season watched
       Watches: {
         select: { season: true, watchedYear: true, watchedDate: true },
+        where: { toEpisode: null },
       },
     },
     where: profileIds ? { viewerId: { in: profileIds } } : {},

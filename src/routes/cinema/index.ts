@@ -27,6 +27,8 @@ import {
   TmdbError,
   toEntry,
   toTitle,
+  wholeWatches,
+  yearPart,
 } from './cinema.helper.js'
 import {
   droppedTitleSchema,
@@ -102,8 +104,9 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
     state: true,
     season: true,
     episode: true,
+    episodeAt: true,
     updatedAt: true,
-    Watches: { select: { season: true, watchedDate: true } },
+    Watches: { select: { season: true, toEpisode: true, watchedDate: true } },
   } satisfies Prisma.CinemaEntrySelect
 
   /**
@@ -120,6 +123,7 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
         state: true,
         season: true,
         episode: true,
+        episodeAt: true,
         updatedAt: true,
         Title: {
           select: {
@@ -130,7 +134,9 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
             collection: true,
           },
         },
-        Watches: { select: { season: true, watchedDate: true } },
+        Watches: {
+          select: { season: true, toEpisode: true, watchedDate: true },
+        },
       },
       where: { id },
     })
@@ -202,9 +208,10 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
           titleId: true,
           state: true,
           Viewer: { select: profileSelect },
-          // the latest watch
+          // the latest watch, of a whole season or film
           Watches: {
             select: { watchedYear: true },
+            where: { toEpisode: null },
             orderBy: { watchedYear: 'desc' },
             take: 1,
           },
@@ -311,6 +318,12 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
             ? { season: season ?? null, episode: episode ?? null }
             : { season: null, episode: null }
       const togetherId = viewers.length > 1 ? randomUUID() : null
+      // the day its last episode was marked, for a season that runs into another year
+      const today = watchedOn(undefined)
+      const marked =
+        isSeries && progress.episode && today
+          ? { episodeAt: today.watchedDate }
+          : {}
 
       // a watched title is watched again, a series one watch a season
       const info = stored ?? {
@@ -353,6 +366,7 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
                 addedById: me,
                 state,
                 ...progress,
+                ...marked,
                 togetherId,
                 watchUrl: watchUrl ?? null,
                 Watches: { create: watches },
@@ -360,6 +374,7 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
               update: {
                 state,
                 ...progress,
+                ...marked,
                 ...(togetherId && { togetherId }),
                 ...(watchUrl && { watchUrl }),
                 Watches: { create: watches },
@@ -466,6 +481,12 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
       if (state === CinemaState.WATCHED && !when) {
         return reply.status(400).send(badWatched)
       }
+      const today = watchedOn(undefined)
+      // moved, dropped or its progress changed, the part of a season watched
+      // in a year before is kept first, in that year
+      const keepsPart =
+        isSeries &&
+        [state, season, dropped].some((value) => value !== undefined)
 
       const entries = await fastify.prisma.$transaction((transaction) =>
         Promise.all(
@@ -482,10 +503,11 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
             // moved to Watched, a movie is watched once more and a series gets a
             // watch for each season up to where it got that has none yet, a
             // dropped one only for the seasons it finished
+            const whole = wholeWatches(target.Watches)
             const watchedSeasons = !when
               ? []
               : isSeries
-                ? target.Watches.some((watch) => watch.season === null)
+                ? whole.some((watch) => watch.season === null)
                   ? []
                   : finishedSeasons(
                       {
@@ -502,13 +524,24 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
                       dropped === true,
                     ).filter(
                       (number) =>
-                        !target.Watches.some(
-                          (watch) => watch.season === number,
-                        ),
+                        !whole.some((watch) => watch.season === number),
                     )
                 : target.state === CinemaState.WATCHED
                   ? []
                   : [null]
+            const part =
+              keepsPart && today
+                ? yearPart(target, entry.Title.episodeCounts, today)
+                : null
+            const created = [
+              ...(part ? [part] : []),
+              ...(when
+                ? watchedSeasons.map((watchedSeason) => ({
+                    season: watchedSeason,
+                    ...when,
+                  }))
+                : []),
+            ]
 
             return transaction.cinemaEntry.update({
               select: entrySelect,
@@ -516,6 +549,8 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
               data: {
                 ...(state !== undefined && { state }),
                 ...progress,
+                ...(season !== undefined &&
+                  today && { episodeAt: today.watchedDate }),
                 ...(mainGenre !== undefined && { mainGenre }),
                 ...(beloved !== undefined && {
                   belovedAt: beloved ? new Date() : null,
@@ -527,14 +562,7 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
                 // tagging it alone keeps its place on the shelves, which sort
                 // by when an entry last changed
                 ...(onlyTags && { updatedAt: target.updatedAt }),
-                ...(when && {
-                  Watches: {
-                    create: watchedSeasons.map((watchedSeason) => ({
-                      season: watchedSeason,
-                      ...when,
-                    })),
-                  },
-                }),
+                ...(created.length && { Watches: { create: created } }),
               },
             })
           }),
@@ -602,24 +630,32 @@ const cinema: FastifyPluginAsync = async (fastify, _opts): Promise<void> => {
               !stays &&
               today &&
               endsSeason(next, Title.episodeCounts) &&
-              !target.Watches.some(
+              !wholeWatches(target.Watches).some(
                 (watch) =>
                   watch.season === next.season &&
                   sameDay(watch.watchedDate, today),
               )
+            // the part of the season watched in a year before is kept first, in that year
+            const part =
+              !stays && today
+                ? yearPart(target, Title.episodeCounts, today)
+                : null
+            const created = [
+              ...(part ? [part] : []),
+              ...(finishes ? [{ season: next.season, ...today }] : []),
+            ]
             return transaction.cinemaEntry.update({
               select: entrySelect,
               where: { id: target.id },
               data: {
                 ...(stays ? theirs : next),
+                ...(!stays && today && { episodeAt: today.watchedDate }),
                 ...(!stays && last
                   ? { state: CinemaState.WATCHED }
                   : target.state === CinemaState.UPCOMING && {
                       state: CinemaState.WATCHING,
                     }),
-                ...(finishes && {
-                  Watches: { create: { season: next.season, ...today } },
-                }),
+                ...(created.length && { Watches: { create: created } }),
               },
             })
           }),

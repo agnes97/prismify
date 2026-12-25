@@ -270,6 +270,7 @@ model CinemaEntry {
   state      CinemaState
   season     Int? // the last episode watched, for series
   episode    Int? // 0 before the season's first
+  episodeAt  DateTime?              @db.Date // the day its last episode was marked, for a season that runs into another year
   togetherId String? // shared by the entries of people who watch it together
   mainGenre  String? // the genre picked to style it by over TMDB's first
   belovedAt  DateTime? // when its viewer tagged it beloved; null when not
@@ -290,6 +291,7 @@ model CinemaWatch {
   Entry       CinemaEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
   entryId     String
   season      Int? // null for a movie, or for a series' seasons not told apart
+  toEpisode   Int? // null for the whole season or a film; else the part of the season watched up to this episode before a year ended, from 1 or the episode after the part before
   watchedYear Int
   watchedDate DateTime?   @db.Date // null when only the year is remembered
   createdAt   DateTime    @default(now())
